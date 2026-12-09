@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/reliability",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Provider-neutral atomic inbox, transaction, and idempotent-operation primitives for AbsoluteJS.",
   "repository": {
     "type": "git",
@@ -14,7 +14,7 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "license": "BSL-1.1",
+  "license": "BUSL-1.1",
   "author": "Alex Kahn",
   "publishConfig": {
     "access": "public"
