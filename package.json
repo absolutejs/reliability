@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/reliability",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Provider-neutral atomic inbox, transaction, and idempotent-operation primitives for AbsoluteJS.",
   "repository": {
     "type": "git",
@@ -40,7 +40,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --outdir dist --sourcemap --target=bun --external @absolutejs/manifest --external @sinclair/typebox && tsc --project tsconfig.build.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --outdir dist --sourcemap --target=bun --external @absolutejs/manifest --external typebox && tsc --project tsconfig.build.json && absolute-manifest emit",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
@@ -61,11 +61,11 @@
     "manifestContract": 2
   },
   "dependencies": {
-    "@absolutejs/manifest": "0.9.0",
-    "@sinclair/typebox": "^0.34.0"
+    "@absolutejs/manifest": "^0.10.0",
+    "typebox": "^1.4.8"
   },
   "devDependencies": {
-    "@absolutejs/changelog": "^0.6.0",
+    "@absolutejs/changelog": "^0.9.1",
     "@types/bun": "1.3.14",
     "prettier": "3.9.6",
     "typescript": "5.9.3"
