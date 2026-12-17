@@ -108,3 +108,20 @@ test("Postgres runner keeps the transaction on one checked-out client", async ()
   expect(statements).toEqual(["BEGIN", "SELECT 1", "SELECT 2", "COMMIT"]);
   expect(released).toBe(1);
 });
+
+
+test("a lost first-insert race reads the winner without replacing its token", async () => {
+  const { createPostgresIdempotentOperationStore } = await import("../src");
+  const queries: string[] = [];
+  const store = createPostgresIdempotentOperationStore({
+    transaction: async (run) => run({ query: async (sql) => {
+      queries.push(sql);
+      return {rows: sql.startsWith("INSERT") ? [] : [{fingerprint: "same", state: "prepared", lease_until_ms: "100"}]};
+    }}),
+  });
+  const result = await store.begin({scope:{namespace:"dispatch",key:"same"},fingerprint:"same",leaseMs:100,now:1});
+  expect(result.disposition).toBe("in-flight");
+  expect(queries).toHaveLength(2);
+  expect(queries[0]).toContain("DO NOTHING RETURNING");
+  expect(queries[1]).toContain("FOR UPDATE");
+});

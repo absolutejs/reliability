@@ -6,6 +6,19 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Elect one owner when concurrent transactions first claim an operation.",
+					"symbols": [
+						"createPostgresIdempotentOperationStore"
+					]
+				}
+			],
+			"date": "2026-12-17",
+			"version": "0.1.3"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Builds its manifest settings schema with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, setting defaults were skipped",
 					"symbols": [
 						"manifest"

@@ -172,12 +172,24 @@ export const createPostgresIdempotentOperationStore = <Result>(
   begin: ({ fingerprint, leaseMs, now = Date.now(), scope }) =>
     runner.transaction(async (client) => {
       const id = operationId(scope);
+      // SELECT FOR UPDATE cannot lock a missing row. Elect the first owner
+      // through the unique index, then read a competitor in a fresh statement.
+      const token = crypto.randomUUID();
+      const inserted = await client.query(
+        `INSERT INTO absolute_idempotent_operations
+          (operation_id, fingerprint, state, fencing_token, lease_until_ms, updated_at_ms)
+         VALUES ($1, $2, 'prepared', $3, $4, $5)
+         ON CONFLICT (operation_id) DO NOTHING RETURNING operation_id`,
+        [id, fingerprint, token, now + leaseMs, now],
+      );
+      if (inserted.rows.length) return { disposition: "claimed", operationId: id, token };
       const result = await client.query(
         "SELECT fingerprint, state, fencing_token, lease_until_ms, result, reason FROM absolute_idempotent_operations WHERE operation_id = $1 FOR UPDATE",
         [id],
       );
       const row = result.rows[0];
-      if (row !== undefined && row.fingerprint !== fingerprint)
+      if (!row) throw new Error("operation disappeared during claim");
+      if (row.fingerprint !== fingerprint)
         return { disposition: "conflict", operationId: id };
       if (row?.state === "completed")
         return { disposition: "completed", operationId: id, result: row.result as Result };
@@ -190,15 +202,10 @@ export const createPostgresIdempotentOperationStore = <Result>(
       }
       if (row !== undefined && Number(row.lease_until_ms) > now)
         return { disposition: "in-flight", operationId: id };
-      const token = crypto.randomUUID();
+      // Only the owner of the locked, expired prepared row may replace its lease.
       await client.query(
-        `INSERT INTO absolute_idempotent_operations
-          (operation_id, fingerprint, state, fencing_token, lease_until_ms, updated_at_ms)
-         VALUES ($1, $2, 'prepared', $3, $4, $5)
-         ON CONFLICT (operation_id) DO UPDATE SET
-           state = 'prepared', fencing_token = EXCLUDED.fencing_token,
-           lease_until_ms = EXCLUDED.lease_until_ms, updated_at_ms = EXCLUDED.updated_at_ms`,
-        [id, fingerprint, token, now + leaseMs, now],
+        "UPDATE absolute_idempotent_operations SET fencing_token = $2, lease_until_ms = $3, updated_at_ms = $4 WHERE operation_id = $1",
+        [id, token, now + leaseMs, now],
       );
       return { disposition: "claimed", operationId: id, token };
     }),
