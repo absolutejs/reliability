@@ -68,3 +68,7 @@ Run `absolute doctor --reliability` or `absolute-doctor --reliability` to inspec
 ## License
 
 BSL-1.1.
+
+## Transactional outbox
+
+Apply `DELIVERY_OUTBOX_POSTGRES_SCHEMA` once and use `createPostgresDeliveryOutboxStore(runner)` for outbound work. It implements the same claim, delivery and review protocol in a dedicated table. Use a transaction runner bound to the current business transaction for enqueue only. Start workers on a separate runner after commit. Keep each destination scoped and stable. Never auto-replay started deliveries with uncertain outcomes.

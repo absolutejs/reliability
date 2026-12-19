@@ -80,9 +80,7 @@ export type WebhookInboxStore<P = unknown> = {
   complete(key: WebhookIdentity, token: string, now?: number): Promise<void>;
   release(key: WebhookIdentity, token: string): Promise<void>;
   quarantine(key: WebhookIdentity, token: string): Promise<void>;
-  listIndeterminate(
-    options?: Omit<Options, "leaseMs">,
-  ): Promise<
+  listIndeterminate(options?: Omit<Options, "leaseMs">): Promise<
     {
       event: WebhookInboxEvent<P>;
       reviewId: string;
@@ -321,12 +319,14 @@ function decode<P>(row: Record<string, unknown>): Entry<P> {
     reviews: row.reviews as Entry<P>["reviews"],
   };
 }
+type Table = "absolute_webhook_inbox" | "absolute_delivery_outbox";
 async function save<P>(
+  table: Table,
   client: import("./transaction").SqlClient,
   row: Entry<P>,
 ) {
   await client.query(
-    `UPDATE absolute_webhook_inbox SET fencing_token=$4,lease_until_ms=$5,completed_at_ms=$6,review_id=$7,reviews=$8::jsonb WHERE ${whereKey}`,
+    `UPDATE ${table} SET fencing_token=$4,lease_until_ms=$5,completed_at_ms=$6,review_id=$7,reviews=$8::jsonb WHERE ${whereKey}`,
     [
       ...parts(row.event),
       row.token,
@@ -337,7 +337,8 @@ async function save<P>(
     ],
   );
 }
-export function createPostgresWebhookInboxStore<P>(
+function postgresStore<P>(
+  table: Table,
   runner: TransactionRunner,
 ): WebhookInboxStore<P> {
   return inbox<P>({
@@ -347,25 +348,25 @@ export function createPostgresWebhookInboxStore<P>(
         const created =
           insert &&
           (await client.query(
-            `INSERT INTO absolute_webhook_inbox(provider,stream_id,event_id,occurred_at_ms,payload,created_at_ms)
+            `INSERT INTO ${table}(provider,stream_id,event_id,occurred_at_ms,payload,created_at_ms)
  VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(provider,stream_id,event_id) DO NOTHING RETURNING event_id`,
             [...values, insert.occurredAt, JSON.stringify(insert.payload), now],
           ));
         const { rows } = await client.query(
-          `SELECT * FROM absolute_webhook_inbox WHERE ${whereKey} FOR UPDATE`,
+          `SELECT * FROM ${table} WHERE ${whereKey} FOR UPDATE`,
           values,
         );
         if (!rows.length) throw Error("unknown webhook event");
         const row = decode<P>(rows[0]);
         const result = fn(row, !!created?.rows.length);
-        await save(client, row);
+        await save(table, client, row);
         return result;
       });
     },
     batch: (review, now, limit, f, fn) =>
       runner.transaction(async (client) => {
         const { rows } = await client.query(
-          `SELECT * FROM absolute_webhook_inbox
+          `SELECT * FROM ${table}
  WHERE completed_at_ms IS NULL AND review_id IS ${review ? "NOT NULL" : "NULL"}
  AND (lease_until_ms IS NULL OR lease_until_ms<=$1)
  AND ($3::text IS NULL OR provider=$3) AND ($4::text IS NULL OR stream_id=$4)
@@ -376,19 +377,36 @@ export function createPostgresWebhookInboxStore<P>(
         for (const dbRow of rows) {
           const row = decode<P>(dbRow);
           result.push(fn(row));
-          if (!review) await save(client, row);
+          if (!review) await save(table, client, row);
         }
         return result;
       }),
     purge: (before, f) =>
       runner.transaction(async (client) => {
         const result = await client.query(
-          "DELETE FROM absolute_webhook_inbox WHERE completed_at_ms<$1 AND ($2::text IS NULL OR provider=$2) AND ($3::text IS NULL OR stream_id=$3) RETURNING event_id",
+          `DELETE FROM ${table} WHERE completed_at_ms<$1 AND ($2::text IS NULL OR provider=$2) AND ($3::text IS NULL OR stream_id=$3) RETURNING event_id`,
           [before, f.provider ?? null, f.streamId ?? null],
         );
         return result.rows.length;
       }),
   });
+}
+
+export function createPostgresWebhookInboxStore<P>(
+  runner: TransactionRunner,
+): WebhookInboxStore<P> {
+  return postgresStore("absolute_webhook_inbox", runner);
+}
+/** The outbox uses a separate table so even unfiltered webhook workers cannot claim its rows. */
+export const DELIVERY_OUTBOX_POSTGRES_SCHEMA =
+  WEBHOOK_INBOX_POSTGRES_SCHEMA.replaceAll(
+    "absolute_webhook_inbox",
+    "absolute_delivery_outbox",
+  );
+export function createPostgresDeliveryOutboxStore<P>(
+  runner: TransactionRunner,
+): WebhookInboxStore<P> {
+  return postgresStore("absolute_delivery_outbox", runner);
 }
 export async function drainWebhookInbox<P>(
   input: Filter & {

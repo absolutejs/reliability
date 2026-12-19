@@ -46,6 +46,14 @@ if (port) {
       await pool.end();
     }
   });
+  test("delivery outbox and webhook claims are isolated even without a filter", async () => {
+    await pool.query(r.DELIVERY_OUTBOX_POSTGRES_SCHEMA);
+    const outbox = r.createPostgresDeliveryOutboxStore(runner);
+    const inbox = r.createPostgresWebhookInboxStore(runner);
+    await outbox.enqueue(event);
+    expect(await inbox.claimPending()).toHaveLength(0);
+    expect(await outbox.claimPending()).toHaveLength(1);
+  });
   test("migrate completed, released and leased legacy deliveries atomically", async () => {
     await runner.transaction(async (c) => {
       await c.query("DROP TABLE absolute_webhook_inbox");

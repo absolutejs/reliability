@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/reliability",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Provider-neutral atomic inbox, transaction, and idempotent-operation primitives for AbsoluteJS.",
   "repository": {
     "type": "git",
