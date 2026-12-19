@@ -5,6 +5,35 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Stop 0.1 workers and run WEBHOOK_INBOX_POSTGRES_MIGRATION_0_2 once inside a transaction. Review unfinished rows. Pass the full identity to mutations and mark execution before side effects. See README for custom store changes.",
+						"manual": true
+					},
+					"summary": "Scope webhook claims by provider, stream and event. Fence expired operations and quarantine uncertain deliveries. Add reviewed recovery, atomic enqueue and Doctor diagnostics.",
+					"symbols": [
+						"WebhookInboxStore",
+						"WebhookInboxClaim",
+						"WebhookInboxEvent",
+						"createMemoryWebhookInboxStore",
+						"createPostgresWebhookInboxStore",
+						"drainWebhookInbox",
+						"WEBHOOK_INBOX_POSTGRES_SCHEMA",
+						"SqlPool",
+						"SqlQueryResult",
+						"createPostgresTransactionRunner",
+						"createMemoryIdempotentOperationStore",
+						"createPostgresIdempotentOperationStore",
+						"operationId"
+					]
+				}
+			],
+			"date": "2026-12-19",
+			"version": "0.2.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Elect one owner when concurrent transactions first claim an operation.",
 					"symbols": [

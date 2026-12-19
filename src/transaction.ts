@@ -1,39 +1,52 @@
+import { check, connectionIssue } from "./rules";
 export type SqlQueryResult = {
+  command?: string;
   rowCount?: number | null;
   rows: Array<Record<string, unknown>>;
 };
-
 export type SqlClient = {
   query: (
     text: string,
     values?: ReadonlyArray<unknown>,
   ) => Promise<SqlQueryResult>;
 };
-
 export type SqlPool = {
-  connect: () => Promise<SqlClient & { release: () => void }>;
+  connect: () => Promise<SqlClient & { release: (discard?: boolean) => void }>;
 };
-
 export type TransactionRunner = {
   transaction: <T>(run: (client: SqlClient) => Promise<T>) => Promise<T>;
 };
-
-/** Keeps BEGIN, every statement, and COMMIT on one checked-out connection. */
+/** Discard clients whose transaction state is uncertain. Never retry the callback. */
 export const createPostgresTransactionRunner = (
   pool: SqlPool,
-): TransactionRunner => ({
-  transaction: async (run) => {
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await run(client);
-      await client.query("COMMIT");
-      return result;
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
-  },
-});
+): TransactionRunner => {
+  check(connectionIssue(typeof pool?.connect === "function"));
+  return {
+    transaction: async (run) => {
+      const client = await pool.connect();
+      let discard = true;
+      try {
+        await client.query("BEGIN");
+        let result;
+        try {
+          result = await run(client);
+        } catch (error) {
+          try {
+            await client.query("ROLLBACK");
+            discard = false;
+          } catch {
+            /* retain original error */
+          }
+          throw error;
+        }
+        const committed = await client.query("COMMIT");
+        if (committed.command && committed.command !== "COMMIT")
+          throw Error("transaction did not commit");
+        discard = false;
+        return result;
+      } finally {
+        client.release(discard);
+      }
+    },
+  };
+};

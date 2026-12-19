@@ -74,7 +74,7 @@ describe("webhook inbox", () => {
     expect(first.disposition).toBe("accepted");
     expect((await store.accept(event, { leaseMs: 10, now: 1 })).token).toBeUndefined();
     if (first.token === undefined) throw new Error("token expected");
-    await store.release(event.eventId, first.token);
+    await store.release(event, first.token);
     const seen: string[] = [];
     expect(
       await drainWebhookInbox({

@@ -27,7 +27,7 @@ import {
 	operationId
 } from '@absolutejs/reliability';
 
-const scope = { actorId: 'tenant-1', key: 'charge-42', operation: 'charge' };
+const scope = { tenant: 'tenant-1', key: 'charge-42', namespace: 'charge' };
 const id = operationId(scope);
 const fingerprint = await fingerprintPayload({ amount: 2500, currency: 'usd' });
 const store = createMemoryIdempotentOperationStore();
@@ -38,6 +38,28 @@ Use `createPostgresIdempotentOperationStore()` in multi-process production deplo
 ## Durable webhook inbox
 
 `createMemoryWebhookInboxStore()` covers tests. `createPostgresWebhookInboxStore()` and `drainWebhookInbox()` provide atomic leases, retries, replay protection, completion, and retention purging for production webhook consumers.
+
+## Migration from 0.1
+
+1. Stop **all** 0.1 readers and writers sharing the table. Back up the database. Apply `WEBHOOK_INBOX_POSTGRES_MIGRATION_0_2` once inside a PostgreSQL transaction with the original primary key name. Fresh installations use `WEBHOOK_INBOX_POSTGRES_SCHEMA` only. The operation table is unchanged. Rolling back after accepting scoped IDs requires restoring or reconciling the backup.
+2. Completed rows remain completed. All other legacy rows require review because the old schema recorded no execution boundary. Inspect `listIndeterminate({provider,streamId})` through an authorized operator path. Confirm provider outcomes and stop any still-running handler before replay. A lease cannot stop external work.
+3. Replace bare event IDs on mutations with `{provider, streamId, eventId}`. Keep these stable and pass JSON payloads. Changed payloads within a scope are rejected. Use `enqueue(event)` for delayed work, or `accept(event)` and then `deliverWebhookClaim(store,{event:claim.event,token:claim.token},handler)` only when the claim has a token. Filter shared worker drains and purges by provider and optionally stream.
+4. Custom stores must atomically fence transitions. Only unstarted claims can be released or reclaimed. Mark execution once before sending, complete with a live token and quarantine failures. The execution marker survives process loss. Operations also require markExecuting before complete. Use positive integer lease lengths long enough for the handler and keep worker clocks aligned. Pool adapters should discard a connection when release receives true.
+5. Review an exact attempt with an authenticated actor and reason. Confirm only when the effects succeeded. Replay only after ruling out or reconciling every effect, including partial batch and consent writes. Replay makes the event pending. Decisions stay on the row until retention purge. Export records before purge for longer retention. Purging removes deduplication history.
+
+```ts
+const [item] = await inbox.listIndeterminate({ provider, streamId });
+if (item) {
+  await inbox.resolve(item.event, {
+    reviewId: item.reviewId,
+    decision: reviewedDecision, // "confirm" or "replay"
+    actor: authenticatedOperatorId,
+    reason: reviewReason,
+  });
+}
+```
+
+Run `absolute doctor --reliability` or `absolute-doctor --reliability` to inspect supported calls without reading payloads from the database or starting a worker. Verify schema, authorization, driver behavior and real delivery outcomes separately.
 
 ## Transaction affinity
 
