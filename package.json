@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/reliability",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Provider-neutral atomic inbox, transaction, and idempotent-operation primitives for AbsoluteJS.",
   "repository": {
     "type": "git",
@@ -25,6 +25,10 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./health": {
+      "types": "./dist/health.d.ts",
+      "import": "./dist/health.js"
+    },
     "./diagnostics": {
       "types": "./dist/diagnostics.d.ts",
       "import": "./dist/diagnostics.js"
@@ -44,7 +48,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts src/manifest.ts --outdir dist --sourcemap --target=bun --external @absolutejs/manifest --external typebox && bun build src/diagnostics.ts --outdir dist --target=bun --minify --metafile=dist/diagnostics.meta.json && bun scripts/notices.ts && tsc --project tsconfig.build.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/health.ts src/manifest.ts --outdir dist --sourcemap --target=bun --external @absolutejs/health --external @absolutejs/manifest --external typebox && bun build src/diagnostics.ts --outdir dist --target=bun --minify --metafile=dist/diagnostics.meta.json && bun scripts/notices.ts && tsc --project tsconfig.build.json && absolute-manifest emit",
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
@@ -72,11 +76,20 @@
   "devDependencies": {
     "@absolutejs/changelog": "^0.9.1",
     "@absolutejs/doctor": "0.44.0",
+    "@absolutejs/health": "0.7.0",
     "@types/babel__traverse": "7.28.0",
     "@types/bun": "1.3.14",
     "@types/pg": "8.15.5",
     "pg": "8.16.3",
     "prettier": "3.9.6",
     "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "@absolutejs/health": ">=0.6.0 <0.8.0"
+  },
+  "peerDependenciesMeta": {
+    "@absolutejs/health": {
+      "optional": true
+    }
   }
 }

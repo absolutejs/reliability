@@ -6,6 +6,23 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Add `@absolutejs/reliability/health`: checks for the inbox, outbox and operation stores, webhook handlers, the event backlog, interrupted operations and events waiting for review. The stores and `drainWebhookInbox` record as they run; claims from `claimPending` now carry `receivedAt`, which `deliverWebhookClaim` uses to see late events. A stale lease, unknown event or conflicting payload is the store answering, never a failure.",
+					"symbols": [
+						"WebhookInboxClaim",
+						"deliverWebhookClaim",
+						"manifest",
+						"isReliabilityDecision",
+						"WEBHOOK_LATE_AFTER_MS"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.2.2"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Reuse fenced claims and reviewed recovery in a separate delivery outbox table isolated from webhook workers.",
 					"symbols": [
 						"createPostgresDeliveryOutboxStore",

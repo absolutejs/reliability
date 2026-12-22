@@ -1,6 +1,12 @@
 import { active, check, expiry, identityIssue, integer, text } from "./rules";
 import { isDeepStrictEqual } from "node:util";
 import type { TransactionRunner } from "./transaction";
+import {
+  recordReliabilityFailure,
+  recordReliabilityProblem,
+  recordReliabilitySuccess,
+  watchReliabilityCalls,
+} from "./healthLog";
 export type WebhookIdentity = {
   provider: string;
   streamId: string;
@@ -13,6 +19,9 @@ export type WebhookInboxEvent<P = unknown> = WebhookIdentity & {
 export type WebhookInboxClaim<P = unknown> = {
   disposition: "accepted" | "duplicate" | "indeterminate";
   event: WebhookInboxEvent<P>;
+  /** When the store received the event (not when the provider says it
+   *  happened). Set on claims from `claimPending`. */
+  receivedAt?: number;
   token?: string;
 };
 type Filter = { provider?: string; streamId?: string };
@@ -42,6 +51,7 @@ type Entry<P> = {
   until: number;
   reviewId: string | null;
   completed: number | null;
+  received: number;
   reviews: (WebhookReview & { at: number })[];
 };
 type Backend<P> = {
@@ -117,7 +127,20 @@ function clear<P>(row: Entry<P>) {
   row.until = 0;
   row.reviewId = null;
 }
-function inbox<P>(db: Backend<P>): WebhookInboxStore<P> {
+/* The store's own answers about an event, not the store failing: a stale or
+ * foreign lease, an unknown event, a conflicting payload, a review that
+ * already moved on, or input the caller got wrong. */
+const DECISIONS =
+  /^(?:webhook payload conflict|invalid webhook inbox fencing token or state|unknown webhook event|invalid review decision|stale or unavailable webhook review|lease expired|.*\bmust be\b.*)$/u;
+export const isReliabilityDecision = (error: unknown) =>
+  error instanceof TypeError ||
+  (error instanceof Error && DECISIONS.test(error.message));
+
+function inbox<P>(raw: Backend<P>, label: string): WebhookInboxStore<P> {
+  const db = watchReliabilityCalls("store", raw, {
+    prefix: `${label}.`,
+    skip: isReliabilityDecision,
+  });
   async function receive(
     input: WebhookInboxEvent<P>,
     now: number,
@@ -167,6 +190,7 @@ function inbox<P>(db: Backend<P>): WebhookInboxStore<P> {
       return db.batch(false, now, limit, filter(f), (row) => ({
         event: structuredClone(row.event),
         disposition: "duplicate" as const,
+        receivedAt: row.received,
         token: claim(row, until),
       }));
     },
@@ -231,51 +255,55 @@ function inbox<P>(db: Backend<P>): WebhookInboxStore<P> {
 }
 export function createMemoryWebhookInboxStore<P>(): WebhookInboxStore<P> {
   const rows = new Map<string, Entry<P>>();
-  return inbox<P>({
-    async locked(key, fn, insert) {
-      const id = JSON.stringify(parts(key)),
-        found = rows.get(id);
-      if (!found && !insert) throw Error("unknown webhook event");
-      const row = found ?? {
-        event: insert!,
-        token: null,
-        until: 0,
-        completed: null,
-        reviewId: null,
-        reviews: [],
-      };
-      const result = fn(row, !found);
-      rows.set(id, row);
-      return result;
-    },
-    async batch(review, now, limit, f, fn) {
-      const result = [];
-      for (const row of rows.values()) {
-        if (
-          matches(row.event, f) &&
-          row.completed === null &&
-          !!row.reviewId === review &&
-          row.until <= now
-        )
-          result.push(fn(row));
-        if (result.length === limit) break;
-      }
-      return result;
-    },
-    async purge(before, f) {
-      let count = 0;
-      for (const [id, row] of rows)
-        if (
-          matches(row.event, f) &&
-          row.completed !== null &&
-          row.completed < before
-        ) {
-          rows.delete(id);
-          count++;
+  return inbox<P>(
+    {
+      async locked(key, fn, insert, now) {
+        const id = JSON.stringify(parts(key)),
+          found = rows.get(id);
+        if (!found && !insert) throw Error("unknown webhook event");
+        const row = found ?? {
+          event: insert!,
+          token: null,
+          until: 0,
+          completed: null,
+          reviewId: null,
+          received: now ?? Date.now(),
+          reviews: [],
+        };
+        const result = fn(row, !found);
+        rows.set(id, row);
+        return result;
+      },
+      async batch(review, now, limit, f, fn) {
+        const result = [];
+        for (const row of rows.values()) {
+          if (
+            matches(row.event, f) &&
+            row.completed === null &&
+            !!row.reviewId === review &&
+            row.until <= now
+          )
+            result.push(fn(row));
+          if (result.length === limit) break;
         }
-      return count;
+        return result;
+      },
+      async purge(before, f) {
+        let count = 0;
+        for (const [id, row] of rows)
+          if (
+            matches(row.event, f) &&
+            row.completed !== null &&
+            row.completed < before
+          ) {
+            rows.delete(id);
+            count++;
+          }
+        return count;
+      },
     },
-  });
+    "memory-inbox",
+  );
 }
 
 export const WEBHOOK_INBOX_POSTGRES_SCHEMA = `
@@ -315,6 +343,7 @@ function decode<P>(row: Record<string, unknown>): Entry<P> {
     until: Number(row.lease_until_ms),
     completed:
       row.completed_at_ms === null ? null : Number(row.completed_at_ms),
+    received: Number(row.created_at_ms),
     reviewId: row.review_id as string | null,
     reviews: row.reviews as Entry<P>["reviews"],
   };
@@ -341,55 +370,63 @@ function postgresStore<P>(
   table: Table,
   runner: TransactionRunner,
 ): WebhookInboxStore<P> {
-  return inbox<P>({
-    async locked(key, fn, insert, now) {
-      const values = parts(key);
-      return runner.transaction(async (client) => {
-        const created =
-          insert &&
-          (await client.query(
-            `INSERT INTO ${table}(provider,stream_id,event_id,occurred_at_ms,payload,created_at_ms)
+  return inbox<P>(
+    {
+      async locked(key, fn, insert, now) {
+        const values = parts(key);
+        return runner.transaction(async (client) => {
+          const created =
+            insert &&
+            (await client.query(
+              `INSERT INTO ${table}(provider,stream_id,event_id,occurred_at_ms,payload,created_at_ms)
  VALUES($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT(provider,stream_id,event_id) DO NOTHING RETURNING event_id`,
-            [...values, insert.occurredAt, JSON.stringify(insert.payload), now],
-          ));
-        const { rows } = await client.query(
-          `SELECT * FROM ${table} WHERE ${whereKey} FOR UPDATE`,
-          values,
-        );
-        if (!rows.length) throw Error("unknown webhook event");
-        const row = decode<P>(rows[0]);
-        const result = fn(row, !!created?.rows.length);
-        await save(table, client, row);
-        return result;
-      });
-    },
-    batch: (review, now, limit, f, fn) =>
-      runner.transaction(async (client) => {
-        const { rows } = await client.query(
-          `SELECT * FROM ${table}
+              [
+                ...values,
+                insert.occurredAt,
+                JSON.stringify(insert.payload),
+                now,
+              ],
+            ));
+          const { rows } = await client.query(
+            `SELECT * FROM ${table} WHERE ${whereKey} FOR UPDATE`,
+            values,
+          );
+          if (!rows.length) throw Error("unknown webhook event");
+          const row = decode<P>(rows[0]);
+          const result = fn(row, !!created?.rows.length);
+          await save(table, client, row);
+          return result;
+        });
+      },
+      batch: (review, now, limit, f, fn) =>
+        runner.transaction(async (client) => {
+          const { rows } = await client.query(
+            `SELECT * FROM ${table}
  WHERE completed_at_ms IS NULL AND review_id IS ${review ? "NOT NULL" : "NULL"}
  AND (lease_until_ms IS NULL OR lease_until_ms<=$1)
  AND ($3::text IS NULL OR provider=$3) AND ($4::text IS NULL OR stream_id=$4)
  ORDER BY created_at_ms,provider,stream_id,event_id LIMIT $2 ${review ? "" : "FOR UPDATE SKIP LOCKED"}`,
-          [now, limit, f.provider ?? null, f.streamId ?? null],
-        );
-        const result = [];
-        for (const dbRow of rows) {
-          const row = decode<P>(dbRow);
-          result.push(fn(row));
-          if (!review) await save(table, client, row);
-        }
-        return result;
-      }),
-    purge: (before, f) =>
-      runner.transaction(async (client) => {
-        const result = await client.query(
-          `DELETE FROM ${table} WHERE completed_at_ms<$1 AND ($2::text IS NULL OR provider=$2) AND ($3::text IS NULL OR stream_id=$3) RETURNING event_id`,
-          [before, f.provider ?? null, f.streamId ?? null],
-        );
-        return result.rows.length;
-      }),
-  });
+            [now, limit, f.provider ?? null, f.streamId ?? null],
+          );
+          const result = [];
+          for (const dbRow of rows) {
+            const row = decode<P>(dbRow);
+            result.push(fn(row));
+            if (!review) await save(table, client, row);
+          }
+          return result;
+        }),
+      purge: (before, f) =>
+        runner.transaction(async (client) => {
+          const result = await client.query(
+            `DELETE FROM ${table} WHERE completed_at_ms<$1 AND ($2::text IS NULL OR provider=$2) AND ($3::text IS NULL OR stream_id=$3) RETURNING event_id`,
+            [before, f.provider ?? null, f.streamId ?? null],
+          );
+          return result.rows.length;
+        }),
+    },
+    table === "absolute_webhook_inbox" ? "webhook-inbox" : "delivery-outbox",
+  );
 }
 
 export function createPostgresWebhookInboxStore<P>(
@@ -420,8 +457,12 @@ export async function drainWebhookInbox<P>(
   if (typeof handler !== "function") throw Error("provide a webhook handler");
   const claims = await store.claimPending({ ...filter(input), limit, leaseMs });
   const outcomes = await Promise.allSettled(
-    claims.map(async ({ event, token }) => {
-      await deliverWebhookClaim(store, { event, token }, handler);
+    claims.map(async ({ event, receivedAt, token }) => {
+      await deliverWebhookClaim(
+        store,
+        { event, token, ...(receivedAt === undefined ? {} : { receivedAt }) },
+        handler,
+      );
     }),
   );
   const failure = outcomes.find((o) => o.status === "rejected");
@@ -429,16 +470,36 @@ export async function drainWebhookInbox<P>(
   return claims.length;
 }
 
+/** An event handled this long after the store received it is late. */
+export const WEBHOOK_LATE_AFTER_MS = 10 * 60_000;
+
 export async function deliverWebhookClaim<P>(
   store: WebhookInboxStore<P>,
-  { event, token }: { event: WebhookInboxEvent<P>; token: string },
+  {
+    event,
+    receivedAt,
+    token,
+  }: { event: WebhookInboxEvent<P>; receivedAt?: number; token: string },
   handler: (event: WebhookInboxEvent<P>) => Promise<void> | void,
 ) {
   const { provider, streamId, eventId } = event;
   const key = { provider, streamId, eventId };
+  if (receivedAt !== undefined && Number.isFinite(receivedAt)) {
+    if (Date.now() - receivedAt > WEBHOOK_LATE_AFTER_MS)
+      recordReliabilityProblem("lag", provider, "late");
+    else recordReliabilitySuccess("lag", provider);
+  }
   await store.markExecuting(key, token);
   try {
     await handler(event);
+  } catch (error) {
+    recordReliabilityFailure("handlers", provider, error);
+    // Even if quarantine is unavailable, the durable execution marker blocks reclamation.
+    await store.quarantine(key, token).catch(() => undefined);
+    throw error;
+  }
+  recordReliabilitySuccess("handlers", provider);
+  try {
     await store.complete(key, token);
   } catch (error) {
     // Even if quarantine is unavailable, the durable execution marker blocks reclamation.
