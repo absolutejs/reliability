@@ -65,6 +65,35 @@ Run `absolute doctor --reliability` or `absolute-doctor --reliability` to inspec
 
 `createPostgresTransactionRunner()` checks out one connection for the complete transaction. This prevents transaction statements from accidentally crossing pooled connections.
 
+## Health
+
+`@absolutejs/reliability/health` gives `@absolutejs/health` checks for the
+stores and the webhook flow. Nothing needs wiring: the stores and
+`drainWebhookInbox` record as they run, in one log per process.
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createReliabilityHealthChecks } from "@absolutejs/reliability/health";
+
+const checker = createHealthChecker({
+  checks: createReliabilityHealthChecks({ inboxes: { webhooks: inbox } }),
+});
+```
+
+| Check                    | Fails when                                                                                                                                                                                         |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reliability_store`      | The inbox, outbox or operation store can't be reached, refuses the app's role or credentials, or its tables are missing.                                                                           |
+| `reliability_handlers`   | A provider's webhook handler keeps failing (each failed event is set aside for review).                                                                                                            |
+| `reliability_backlog`    | Events wait more than 10 minutes between arriving and being handled.                                                                                                                               |
+| `reliability_operations` | Operations are left with an unknown outcome because a worker stopped mid-way.                                                                                                                      |
+| `reliability_review`     | Events wait for someone to confirm or replay them. It asks each store in `inboxes`, so it sees events set aside by other instances or before a restart, and is left out when no inboxes are given. |
+
+A stale lease, an unknown event, a conflicting payload, a review that already
+moved on and invalid input are the store answering, never failures. Lasting
+problems (refused credentials, missing tables) fail at once; others after three
+in a row or when half of the recent attempts fail. `@absolutejs/health` is an
+optional peer dependency, needed only for this entry point.
+
 ## License
 
 BSL-1.1.

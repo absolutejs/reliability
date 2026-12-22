@@ -1,5 +1,10 @@
 import { active, check, expiry, scopeIssue, text } from "./rules";
 import type { SqlClient, TransactionRunner } from "./transaction";
+import {
+  recordReliabilityProblem,
+  recordReliabilitySuccess,
+  watchReliabilityCalls,
+} from "./healthLog";
 
 export type OperationScope = {
   account?: string;
@@ -93,7 +98,7 @@ type Entry<Result> = {
   token?: string;
 };
 
-export const createMemoryIdempotentOperationStore = <
+const createUnwatchedMemoryOperationStore = <
   Result,
 >(): IdempotentOperationStore<Result> => {
   const entries = new Map<string, Entry<Result>>();
@@ -209,7 +214,7 @@ const requireOwned = async (
   return String(result.rows[0]?.state);
 };
 
-export const createPostgresIdempotentOperationStore = <Result>(
+const createUnwatchedPostgresOperationStore = <Result>(
   runner: TransactionRunner,
 ): IdempotentOperationStore<Result> => ({
   begin: ({ fingerprint, leaseMs, now = Date.now(), scope }) =>
@@ -309,3 +314,57 @@ export const createPostgresIdempotentOperationStore = <Result>(
       );
     }),
 });
+
+/* The store's own answers, not the store failing: a stale or foreign lease,
+ * an operation in the wrong state, or input the caller got wrong. */
+const OPERATION_DECISIONS =
+  /^(?:invalid operation fencing token|operation must be \w+|cannot release an operation after execution started|operation disappeared during claim|lease expired)$/u;
+const isOperationDecision = (error: unknown) =>
+  error instanceof TypeError ||
+  (error instanceof Error && OPERATION_DECISIONS.test(error.message));
+
+/* Every call is recorded against the store; a claim that finds an operation
+ * whose worker stopped mid-way is recorded under its namespace, since only a
+ * person (or a reconciler) can say what happened. */
+const watchOperationStore = <Result>(
+  store: IdempotentOperationStore<Result>,
+  label: string,
+): IdempotentOperationStore<Result> => {
+  const watched = watchReliabilityCalls("store", store, {
+    prefix: `${label}.`,
+    skip: isOperationDecision,
+  });
+
+  return {
+    begin: async (input) => {
+      const claim = await watched.begin(input);
+      const namespace = input.scope.namespace;
+      if (claim.disposition === "indeterminate")
+        recordReliabilityProblem("operations", namespace, "indeterminate");
+      else if (claim.disposition === "claimed")
+        recordReliabilitySuccess("operations", namespace);
+      return claim;
+    },
+    complete: (...args) => watched.complete(...args),
+    markExecuting: (...args) => watched.markExecuting(...args),
+    markIndeterminate: (...args) => watched.markIndeterminate(...args),
+    releasePrepared: (...args) => watched.releasePrepared(...args),
+    renew: (...args) => watched.renew(...args),
+  };
+};
+
+export const createMemoryIdempotentOperationStore = <
+  Result,
+>(): IdempotentOperationStore<Result> =>
+  watchOperationStore(
+    createUnwatchedMemoryOperationStore<Result>(),
+    "memory-operations",
+  );
+
+export const createPostgresIdempotentOperationStore = <Result>(
+  runner: TransactionRunner,
+): IdempotentOperationStore<Result> =>
+  watchOperationStore(
+    createUnwatchedPostgresOperationStore<Result>(runner),
+    "operations",
+  );
