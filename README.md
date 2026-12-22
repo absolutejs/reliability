@@ -101,3 +101,9 @@ BSL-1.1.
 ## Transactional outbox
 
 Apply `DELIVERY_OUTBOX_POSTGRES_SCHEMA` once and use `createPostgresDeliveryOutboxStore(runner)` for outbound work. It implements the same claim, delivery and review protocol in a dedicated table. Use a transaction runner bound to the current business transaction for enqueue only. Start workers on a separate runner after commit. Keep each destination scoped and stable. Never auto-replay started deliveries with uncertain outcomes.
+
+## Durable tool execution
+
+Apply `TOOL_LEDGER_SCHEMA_SQL` once before traffic. The existing AI table names and grant hashes are preserved. Use `createPostgresToolLedger<Result>({tenant, account, runner, results})` for each authenticated scope. The host validates the exact name and input, grants one authorizationId with a Unix millisecond expiresAt and supplies the same businessKey across retries. Use `toolFingerprint(name,input)` for JSON requests. Keep grants and keys server-owned. Include a stable destination and operation version when two tools have different meanings.
+
+Supply durable, access-controlled, encrypted save and load callbacks. Outputs must round trip exactly through JSON within 8 MiB. Forward the stable operation key to the downstream system. After an interrupted write, fence workers, inspect pending(), and resolve with actor, reason, evidence, businessKey and reviewId. Confirm with the verified result or record no-effect before issuing a fresh grant. Never delete claims to allow retries. Configure a lease long enough to verify storage.

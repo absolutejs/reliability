@@ -6,6 +6,21 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Share durable tool claims, protected results and audited recovery across transports",
+					"symbols": [
+						"createPostgresToolLedger",
+						"toolFingerprint",
+						"TOOL_LEDGER_SCHEMA_SQL"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.2.3"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Add `@absolutejs/reliability/health`: checks for the inbox, outbox and operation stores, webhook handlers, the event backlog, interrupted operations and events waiting for review. The stores and `drainWebhookInbox` record as they run; claims from `claimPending` now carry `receivedAt`, which `deliverWebhookClaim` uses to see late events. A stale lease, unknown event or conflicting payload is the store answering, never a failure.",
 					"symbols": [
 						"WebhookInboxClaim",
