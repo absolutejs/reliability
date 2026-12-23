@@ -6,6 +6,19 @@
 			"changes": [
 				{
 					"kind": "added",
+					"summary": "Read verified tool results by exact request without claiming or dispatching work.",
+					"symbols": [
+						"createPostgresToolLedger"
+					]
+				}
+			],
+			"date": "2026-12-23",
+			"version": "0.2.4"
+		},
+		{
+			"changes": [
+				{
+					"kind": "added",
 					"summary": "Share durable tool claims, protected results and audited recovery across transports",
 					"symbols": [
 						"createPostgresToolLedger",

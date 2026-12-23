@@ -196,6 +196,35 @@ export function createPostgresToolLedger<Output>({
   };
   return {
     durable: true as const,
+    async lookup({
+      businessKey,
+      name,
+      fingerprint,
+    }: {
+      businessKey: string;
+      name: string;
+      fingerprint: string;
+    }) {
+      requireValid(
+        valid(businessKey) &&
+          valid(name) &&
+          typeof fingerprint === "string" &&
+          fingerprint.length,
+      );
+      const row = await runner.transaction(
+        async (sql) =>
+          (
+            await sql.query(
+              "SELECT payload->>'fingerprint' AS binding,completed_at_ms,object_key,digest FROM absolute_ai_tool_calls LEFT JOIN absolute_ai_tool_results ON operation=$4 WHERE provider=$1 AND stream_id=$2 AND event_id=$3",
+              [provider, streamId, businessKey, operation(businessKey)],
+            )
+          ).rows[0],
+      );
+      if (!row) return undefined;
+      requireValid(row.binding === hash(name, fingerprint));
+      if (row.completed_at_ms === null) return undefined;
+      return structuredClone(await read(row.object_key, row.digest));
+    },
     execute,
     pending: () => calls.listIndeterminate({ provider, streamId }),
     async resolve(r: Review<Output>) {
